@@ -321,9 +321,9 @@ export async function withRecentTurnImages(
   for (let index = history.length - 1; index >= 0 && turns < maxTurns; index -= 1) {
     const entry = history[index];
     if (!entry?.id || entry.role !== "user" || entry.id === options.skipMessageId) continue;
+    turns += 1;
     const blocks = blocksByMessageId.get(entry.id);
     if (!blocks?.some((block) => block.kind === "image")) continue;
-    turns += 1;
     if (remainingImages <= 0 || remainingBytes <= 0) break;
     const loaded = await loadTurnImagesWithinBudget(deps, blocks, context, {
       remainingBytes,
