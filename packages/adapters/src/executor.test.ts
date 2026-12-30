@@ -714,7 +714,7 @@ describe("recent turn images", () => {
       maxTurns: 2,
     });
 
-    expect(hydrated.map((entry) => entry.images?.length ?? 0)).toEqual([0, 0, 1, 1, 0]);
+    expect(hydrated.map((entry) => entry.images?.length ?? 0)).toEqual([0, 0, 0, 1, 0]);
     expect(hydrated[3]?.images?.[0]).toMatchObject({ name: "three.png", mimeType: "image/png" });
     expect(hydrated[0]?.content).toBe("[image: one.png]");
   });
@@ -970,6 +970,63 @@ describe("recent turn images", () => {
 
     expect(hydrated[0]?.images?.map((image) => image.name)).toEqual(["newer.png"]);
     expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not hydrate images older than the last 3 user turns, including text-only turns", async () => {
+    const imageTurns = ["img-1", "img-2", "img-3"];
+    const textTurns = ["text-1", "text-2", "text-3", "text-4"];
+    const staleHistory = [
+      ...imageTurns.flatMap((id) => [
+        { id, role: "user" as const, content: `[image: ${id}.png]` },
+        { id: `reply-${id}`, role: "assistant" as const, content: "ok" },
+      ]),
+      ...textTurns.map((id) => ({ id, role: "user" as const, content: id })),
+    ];
+    const staleMessages = [
+      ...imageTurns.map((id) => ({ id, blocks: [imageBlock(id, `${id}.png`)] })),
+      ...textTurns.map((id) => ({ id, blocks: [{ kind: "text" as const, text: id }] })),
+    ];
+
+    const hydrated = await withRecentTurnImages(
+      depsWithImages(),
+      staleHistory,
+      staleMessages,
+      context,
+      { maxTurns: 3 },
+    );
+
+    expect(hydrated.every((entry) => !entry.images?.length)).toBe(true);
+    expect(hydrated).toBe(staleHistory);
+  });
+
+  it("still hydrates an image from one of the last 3 user turns", async () => {
+    const recentHistory = [
+      { id: "old", role: "user" as const, content: "[image: old.png]" },
+      { id: "text-1", role: "user" as const, content: "one" },
+      { id: "recent", role: "user" as const, content: "[image: recent.png]" },
+      { id: "text-2", role: "user" as const, content: "two" },
+    ];
+    const recentMessages = [
+      { id: "old", blocks: [imageBlock("old", "old.png")] },
+      { id: "text-1", blocks: [{ kind: "text" as const, text: "one" }] },
+      { id: "recent", blocks: [imageBlock("recent", "recent.png")] },
+      { id: "text-2", blocks: [{ kind: "text" as const, text: "two" }] },
+    ];
+
+    const hydrated = await withRecentTurnImages(
+      depsWithImages(),
+      recentHistory,
+      recentMessages,
+      context,
+      { maxTurns: 3 },
+    );
+
+    expect(hydrated.map((entry) => entry.images?.map((image) => image.name) ?? [])).toEqual([
+      [],
+      [],
+      ["recent.png"],
+      [],
+    ]);
   });
 });
 

@@ -12,6 +12,7 @@ import {
   attachWorkspaceFileToThread,
   createEarlierFileQueue,
   currentTurnFilesInstruction,
+  listRecentThreadFiles,
   materializeCurrentTurnFiles,
   materializeEarlierFiles,
   materializeRecentThreadFiles,
@@ -564,6 +565,149 @@ describe("recent thread files", () => {
         '- "screenshot.png" (image/png, 3 bytes): "attachments/image-1.png"',
       ].join("\n"),
     );
+  });
+
+  it("drops uploads older than the last 3 user turns, including text-only turns", async () => {
+    const image = (id: string): MessageBlock => ({
+      kind: "image",
+      artifactId: id,
+      name: `${id}.png`,
+      mimeType: "image/png",
+    });
+    const textTurns = ["text-1", "text-2", "text-3", "text-4"];
+    const history = [
+      { id: "img-1", role: "user" },
+      { id: "reply-1", role: "assistant" },
+      { id: "img-2", role: "user" },
+      { id: "img-3", role: "user" },
+      ...textTurns.flatMap((id) => [
+        { id, role: "user" },
+        { id: `reply-${id}`, role: "assistant" },
+      ]),
+      { id: "current", role: "user" },
+    ];
+    const messages = [
+      { id: "img-1", blocks: [image("img-1")] },
+      { id: "img-2", blocks: [image("img-2")] },
+      { id: "img-3", blocks: [image("img-3")] },
+      ...textTurns.map((id) => ({ id, blocks: [{ kind: "text" as const, text: id }] })),
+      { id: "current", blocks: [{ kind: "text" as const, text: "now" }] },
+    ];
+    const findMany = vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
+      where.id.in.map((id) => ({
+        id,
+        name: `${id}.png`,
+        mimeType: "image/png",
+        size: 3,
+        storageKey: id,
+      })),
+    );
+    const writeFile = vi.fn().mockResolvedValue(undefined);
+    const deps = {
+      prisma: { artifact: { findMany } } as unknown as PrismaClient,
+      artifacts: {
+        get: vi.fn().mockResolvedValue(new Uint8Array([1, 2, 3])),
+      } as unknown as ArtifactStore,
+      sandbox: {
+        readFile: vi.fn().mockRejectedValue(new Error("missing")),
+        writeFile,
+      } as unknown as SandboxProvider,
+    };
+    const input = {
+      context: {
+        operationId: "run",
+        traceId: "run",
+        spaceId: "space",
+        userId: "user",
+        botId: "bot",
+        signal: new AbortController().signal,
+      },
+      computer: async () => ({ id: "computer", kind: "fake", providerRef: "fake" }) as ComputerRef,
+      computerMode: "team" as const,
+      maxTurns: 3,
+      skipMessageId: "current",
+    };
+
+    const listed = await listRecentThreadFiles(deps, history, messages, input);
+    expect(listed).toEqual([]);
+    expect(recentThreadFilesInstruction(listed)).toBe("");
+    const copied = await materializeRecentThreadFiles(deps, history, messages, input);
+    expect(copied).toEqual([]);
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
+  it("still includes an image from one of the last 3 user turns", async () => {
+    const recent: MessageBlock = {
+      kind: "image",
+      artifactId: "recent",
+      name: "recent.png",
+      mimeType: "image/png",
+    };
+    const history = [
+      { id: "old", role: "user" },
+      { id: "text-1", role: "user" },
+      { id: "recent", role: "user" },
+      { id: "text-2", role: "user" },
+      { id: "current", role: "user" },
+    ];
+    const messages = [
+      {
+        id: "old",
+        blocks: [
+          {
+            kind: "image" as const,
+            artifactId: "old",
+            name: "old.png",
+            mimeType: "image/png",
+          },
+        ],
+      },
+      { id: "text-1", blocks: [{ kind: "text" as const, text: "one" }] },
+      { id: "recent", blocks: [recent] },
+      { id: "text-2", blocks: [{ kind: "text" as const, text: "two" }] },
+      { id: "current", blocks: [{ kind: "text" as const, text: "now" }] },
+    ];
+    const findMany = vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
+      where.id.in.map((id) => ({
+        id,
+        name: `${id}.png`,
+        mimeType: "image/png",
+        size: 3,
+        storageKey: id,
+      })),
+    );
+    const writeFile = vi.fn().mockResolvedValue(undefined);
+    const deps = {
+      prisma: { artifact: { findMany } } as unknown as PrismaClient,
+      artifacts: {
+        get: vi.fn().mockResolvedValue(new Uint8Array([1, 2, 3])),
+      } as unknown as ArtifactStore,
+      sandbox: {
+        readFile: vi.fn().mockRejectedValue(new Error("missing")),
+        writeFile,
+      } as unknown as SandboxProvider,
+    };
+    const input = {
+      context: {
+        operationId: "run",
+        traceId: "run",
+        spaceId: "space",
+        userId: "user",
+        botId: "bot",
+        signal: new AbortController().signal,
+      },
+      computer: async () => ({ id: "computer", kind: "fake", providerRef: "fake" }) as ComputerRef,
+      computerMode: "team" as const,
+      maxTurns: 3,
+      skipMessageId: "current",
+    };
+
+    const listed = await listRecentThreadFiles(deps, history, messages, input);
+    expect(listed.map((file) => file.name)).toEqual(["recent.png"]);
+    expect(recentThreadFilesInstruction(listed)).toContain('"attachments/recent.png"');
+    const copied = await materializeRecentThreadFiles(deps, history, messages, input);
+    expect(copied.map((file) => file.name)).toEqual(["recent.png"]);
+    expect(writeFile).toHaveBeenCalledOnce();
   });
 });
 
